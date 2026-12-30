@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+  pull_request:
+    branches:
+      - main
+      - develop
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  ci:
+    uses: amaldas-interloid/team-cicd-automation/.github/workflows/python-ci.yml@develop
+    with:
+      python-version: "3.12"
+      package-manager: uv
+      lint-command: "ruff check . && ruff format --check ."
+      test-command: "pytest -v"
+      aws-role-arn: ${{ vars.AWS_ECR_PUBLISH_ROLE_ARN }}
+      aws-region: ${{ vars.AWS_REGION }}
+      aws-account-id: ${{ vars.AWS_ACCOUNT_ID }}
+      image-publish-branch: develop
+      ecr-repository: ${{ vars.AWS_ECR_REPOSITORY }}
+      dockerfile: Dockerfile
+      docker-context: "."
+      ecs-deploy-role-arn: ${{ vars.AWS_ECS_DEPLOY_ROLE_ARN }}
+      ecs-cluster: ${{ vars.AWS_ECS_CLUSTER }}
+      ecs-service: ${{ vars.AWS_ECS_SERVICE }}
+      ecs-task-definition-family: ${{ vars.AWS_ECS_TASK_DEFINITION_FAMILY }}
+      ecs-container-name: backend

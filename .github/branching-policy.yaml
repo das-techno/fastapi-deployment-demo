@@ -1,0 +1,10 @@
+allowed_branch_prefixes:
+- feature/
+- fix/
+- hotfix/
+- chore/
+- docs/
+- refactor/
+protected_branches:
+- main
+- develop

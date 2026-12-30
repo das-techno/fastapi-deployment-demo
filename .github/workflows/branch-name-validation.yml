@@ -1,0 +1,155 @@
+name: Validate Branch Name
+
+on:
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+  push:
+    branches:
+      - "**"
+
+permissions:
+  contents: read
+
+jobs:
+  validate-branch-name:
+    name: Validate branch name
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install PyYAML
+        run: python -m pip install --quiet pyyaml
+
+      - name: Validate branch naming convention
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_REF: ${{ github.head_ref }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          CONFIG_PATH: .github/branching-policy.yaml
+        run: |
+          python - <<'EOF'
+          import os
+          import re
+          import sys
+          from pathlib import Path
+
+          import yaml
+
+          SUFFIX_REGEX = r"[a-z0-9]+(?:-[a-z0-9]+)*"
+          DISPLAY_PATTERN = f"^{SUFFIX_REGEX}$"
+
+
+          def fail(message: str) -> None:
+              first_line = message.splitlines()[0]
+              print(f"::error::{first_line}", file=sys.stderr)
+              print(message, file=sys.stderr)
+              sys.exit(1)
+
+
+          def load_branching_config(config_path: Path) -> tuple[list[str], list[str]]:
+              if not config_path.is_file():
+                  fail(f"Branching policy file not found: {config_path}")
+
+              with config_path.open("r", encoding="utf-8") as file:
+                  data = yaml.safe_load(file)
+
+              if not isinstance(data, dict):
+                  fail(f"Invalid YAML branching policy in {config_path}.")
+
+              allowed_prefixes = data.get("allowed_branch_prefixes")
+              if not isinstance(allowed_prefixes, list) or not allowed_prefixes:
+                  fail(
+                      "Policy 'allowed_branch_prefixes' must be a non-empty list."
+                  )
+              if not all(
+                  isinstance(prefix, str) and prefix.endswith("/")
+                  for prefix in allowed_prefixes
+              ):
+                  fail(
+                      "All entries in 'allowed_branch_prefixes' must be strings ending with '/'."
+                  )
+
+              protected_branches = data.get("protected_branches")
+              if not isinstance(protected_branches, list) or not all(
+                  isinstance(branch, str) and branch for branch in protected_branches
+              ):
+                  fail(
+                      "Policy 'protected_branches' must be a list of non-empty strings."
+                  )
+
+              return allowed_prefixes, protected_branches
+
+
+          def resolve_branch_name() -> str | None:
+              event_name = os.environ.get("EVENT_NAME", "")
+
+              if event_name == "pull_request":
+                  branch_name = os.environ.get("HEAD_REF", "")
+                  if not branch_name:
+                      fail("Unable to determine source branch name from github.head_ref.")
+                  return branch_name
+
+              if event_name == "push":
+                  ref_type = os.environ.get("REF_TYPE", "")
+                  if ref_type != "branch":
+                      print(f"Skipping branch name validation for non-branch ref ({ref_type}).")
+                      return None
+                  branch_name = os.environ.get("REF_NAME", "")
+                  if not branch_name:
+                      fail("Unable to determine pushed branch name from github.ref_name.")
+                  return branch_name
+
+              fail(f"Unsupported event for branch name validation: '{event_name}'.")
+
+
+          config_path = Path(os.environ.get("CONFIG_PATH", ".github/branching-policy.yaml"))
+          allowed_prefixes, protected_branches = load_branching_config(config_path)
+
+          branch_name = resolve_branch_name()
+          if branch_name is None:
+              sys.exit(0)
+
+          if branch_name in protected_branches:
+              print(f"Skipping validation for protected branch '{branch_name}'.")
+              sys.exit(0)
+
+          formatted_prefixes = ", ".join(allowed_prefixes)
+          example_branch = f"{allowed_prefixes[0]}add-user-auth"
+          usage_help = (
+              f"Expected format: <prefix><suffix>\n"
+              f"Allowed prefixes: {formatted_prefixes}\n"
+              f"Suffix pattern: {DISPLAY_PATTERN} (lowercase letters, numbers, and single hyphens only)\n"
+              f"Example: {example_branch}"
+          )
+
+          matching_prefix = next(
+              (prefix for prefix in allowed_prefixes if branch_name.startswith(prefix)),
+              None,
+          )
+
+          if matching_prefix is None:
+              fail(
+                  f"Invalid branch name '{branch_name}': must start with one of the allowed prefixes.\n"
+                  f"{usage_help}"
+              )
+
+          suffix = branch_name.removeprefix(matching_prefix)
+          if not re.fullmatch(SUFFIX_REGEX, suffix):
+              fail(
+                  f"Invalid branch name '{branch_name}': suffix '{suffix}' does not match {DISPLAY_PATTERN}.\n"
+                  f"{usage_help}"
+              )
+
+          print(f"Branch name '{branch_name}' is valid.")
+          EOF
